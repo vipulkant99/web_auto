@@ -108,6 +108,7 @@ const typeText = tool({
   parameters: z.object({ text: z.string() }).strict(),
   async execute({ text }) {
     await page.keyboard.type(text, { delay: 100 }); // simulate real typing
+    console.log(`Typed: ${text}`);
     return `Typed: ${text}`;
   },
 });
@@ -120,6 +121,7 @@ const click_selector = tool({
     try {
       await page.waitForSelector(selector, { timeout: 7000 });
       await page.click(selector);
+      console.log(`Clicked selector: ${selector}`);
       return `Clicked selector: ${selector}`;
     } catch (err) {
       return `ERROR: selector not found: ${selector}`;
@@ -128,19 +130,91 @@ const click_selector = tool({
 });
 
 // Fills an input/textarea using a selector
+// const fill_selector = tool({
+//   name: "fill_selector",
+//   description: "Fill an input (selector) with text (reliable).",
+//   parameters: z.object({ selector: z.string(), text: z.string() }).strict(),
+//   async execute({ selector, text }) {
+//     try {
+//       await page.waitForSelector(selector, { timeout: 7000 });
+//       // prefer fill which sets value and dispatches input events
+//       await page.fill(selector, text);
+//       await page.waitForTimeout(300);
+//       const actual = await page.inputValue(selector);
+//       //console.log(`Filled ${selector} with text = ${text})`);
+//       console.log(
+//         `Filled ${selector} -> requested="${text}", actual="${actual}"`
+//       );
+//       return `Filled ${selector} with text = ${text})`;
+//     } catch (err) {
+//       return `ERROR: could not fill ${selector}: ${String(err)}`;
+//     }
+//   },
+// });
+
+async function fillInput(selector, text) {
+  await page.waitForSelector(selector, { timeout: 7000 });
+  const el = await page.$(selector);
+  if (!el) throw new Error(`Element not found: ${selector}`);
+
+  const type = (await el.getAttribute("type")) || "text";
+
+  // Always use value assignment + events (reliable for React/Vue/Angular)
+  await el.focus();
+  await el.evaluate((input, value) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, text);
+
+  const finalValue = await page.fill(selector);
+  console.log(
+    `✅ Filled ${selector} with "${text}". Final value: "${finalValue}" (type=${type})`
+  );
+  return finalValue;
+}
+
 const fill_selector = tool({
   name: "fill_selector",
-  description: "Fill an input (selector) with text (reliable).",
+  description: "Fill an input reliably (supports password fields).",
   parameters: z.object({ selector: z.string(), text: z.string() }).strict(),
   async execute({ selector, text }) {
     try {
-      await page.waitForSelector(selector, { timeout: 7000 });
-      // prefer fill which sets value and dispatches input events
-      await page.fill(selector, text);
-      return `Filled ${selector} with text (len=${text.length})`;
+      return await fillInput(selector, text);
     } catch (err) {
-      return `ERROR: could not fill ${selector}: ${String(err)}`;
+      return `❌ ERROR filling ${selector}: ${err}`;
     }
+  },
+});
+
+const list_selectors = tool({
+  name: "list_selectors",
+  description:
+    "Lists all visible input fields, textareas, and buttons with useful info so you know which selector to use.",
+  parameters: z.object({}).strict(),
+  async execute() {
+    const elements = await page.$$eval("input, textarea, button", (els) =>
+      els.map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        type: el.getAttribute("type"),
+        name: el.getAttribute("name"),
+        id: el.id,
+        placeholder: el.getAttribute("placeholder"),
+        label:
+          el.labels && el.labels.length > 0
+            ? el.labels[0].innerText
+            : el.getAttribute("aria-label"),
+        text: el.innerText || "",
+        selector: el.id
+          ? `#${el.id}`
+          : el.name
+          ? `[name="${el.name}"]`
+          : el.placeholder
+          ? `[placeholder="${el.placeholder}"]`
+          : el.tagName.toLowerCase(),
+      }))
+    );
+    return elements;
   },
 });
 
@@ -157,22 +231,32 @@ const webAutomate = new Agent({
     typeText,
     click_selector,
     fill_selector,
+    list_selectors,
   ],
   instructions: `
-  You are an browser automate agent where you open the browser first by given tools and do the specific job if you need or want to analyze  you can take a screenshot and analyze it completly what is happening and according to the screenshot you decide the next move and go on a loop until it is completed. For detailed i have given you more rules how you should perform. I have give you dummy data what you can fill instead
-  First Name: Jhon
-  Last Name: Doe
-  Email: Jhon@Doe.com
-  Password: Password12345
-  Confirmed Password: Password12345
+  You are an browser automate agent where you open the browser first by given tools and do the specific job if you need or want to analyze  you can take a screenshot and analyze it completly what is happening and according to the screenshot you decide the next move and go on a loop until it is completed. For detailed i have given you more rules how you should perform. Fill any dummy data but different from placeholder.
+  #firstName: Alice
+  #lastName: Johnson
+  #password: SecurePass123
+  #confirmPassword: SecurePass123
   
   it will ask for firstname, lastname, email, password, confirm password and then submit. so, you have to type same password 2 times. Every field have different input box you have to fill in respective input box.
 
   Goal: Open the site, on the left side sidebar find the Authentication and then Sign Up form (or go directly to /auth/signup if not visible) fill all required signup fields with dumy but plausible data, and submit the form.
 
+  Important Review:
+  - When submitting few fields are empty and you are mixing few fields so before submitting check wisely i can see issues you are not yet perfect. one or two fields are still empty. mostly check #firsname and #email they are remaining empty. from screenshot you do your evaluation.
+
   Rules:
+  - most important rule before submitting it is must to take screenshot at that point after filling the fields to check you have filled in correct way or not. only submit when all the fields are filled. if in screenshot all the fields are filled then only submit.
+  - When u are in that Sign Up section clear everything and then fetch the fields there.
+  - if you are unsure about selectors you can use 'list_selectors' tool first to inspect all fields and buttons.
+  - Match based on name, id, text, placeholder(e.g., "First Name", "Email")
+  - Then use 'fill_selector' or 'click_selector' with correct selector.
   - When filling forms use 'fill_selector' (preffered) because it directly sets value reliavily.
-  - Only fall back to 'click_selector' + 'type_text' if selectore is unkown
+  - Do not use 'click_selector' + 'type_text' for form fields if 'fill_selector' works.
+  - only use 'click_selector when clicking a button (like 'Create Account')
+  - Make sure each field is filled once: firstName -> #firstName, lastName -> #lastName, email -> #email, password -> #password, confirmPassword -> #confirmPassword.
   - Do not use 'key_press' for filling text, only for keys like ENTER/TAB.
   - You can use css seletors like 'click_selector' and 'fill_selector tools to easily get to that section.
   - take screenshot selectively, not after every step.
@@ -212,4 +296,4 @@ async function chatWIthAgent(query) {
   }
 }
 
-chatWIthAgent("https://ui.chaicode.com");
+chatWIthAgent("https://ui.chaicode.com/");
